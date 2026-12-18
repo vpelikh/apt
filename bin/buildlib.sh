@@ -169,9 +169,9 @@ dep_mirror_describe() {
 # first, then the "BP_DEPENDENCY_MIRROR" default row; unmatched hosts are
 # left untouched. The base (with optional {originalHost} expansion) replaces
 # scheme+authority and the original path/query is appended verbatim. Handles
-# classic "deb"/"deb-src" lines, including entries with bracketed options
-# (e.g. "[signed-by=...]"). Deb822 ".sources" files are intentionally not
-# parsed on this change.
+# classic "deb"/"deb-src" lines (including bracketed options) and deb822
+# "URIs:" fields (single-line multi-token values and indented continuation
+# lines), normalizing token spacing ONLY on actually rewritten lines.
 # Missing/unreadable files are skipped; files are modified in place.
 apply_dependency_mirrors() {
   local table="$1"
@@ -190,6 +190,7 @@ apply_dependency_mirrors() {
           if (p > 0) mt_tbl[substr(line, 1, p - 1)] = substr(line, p + 1)
         }
         close(mirror_table)
+        in_uris = 0
       }
       function mt_encode_host(h,   e) {
         e = h
@@ -238,8 +239,24 @@ apply_dependency_mirrors() {
         if (sep == 0) return v
         return v substr(restpart, sep)
       }
+      function mt_map_tokens(str,   toks, n, j, out, nw, touched) {
+        mt_touched = 0
+        n = split(str, toks, "[ \t]+")
+        out = ""
+        for (j = 1; j <= n; j++) {
+          if (toks[j] == "") continue
+          nw = mt_new_uri(toks[j])
+          if (nw != "") { toks[j] = nw; touched = 1 }
+          out = out ((out == "") ? "" : " ") toks[j]
+        }
+        if (!touched) return str
+        mt_touched = 1
+        return out
+      }
       {
-        if ($0 ~ /^[ \t]*(deb|deb-src)[ \t]/) {
+        if ($0 ~ /^[ \t]*$/) {
+          in_uris = 0
+        } else if ($0 ~ /^[ \t]*(deb|deb-src)[ \t]/) {
           f = 2
           if ($2 ~ /^[[]/) {
             while (f <= NF && $f !~ /\]$/) {
@@ -250,6 +267,20 @@ apply_dependency_mirrors() {
           if (f <= NF) {
             nwline = mt_new_uri($f)
             if (nwline != "") $f = nwline
+          }
+        } else if (in_uris && $0 ~ /^[ \t]+/) {
+          p = match($0, /[^ \t]/)
+          mapped = mt_map_tokens(substr($0, p))
+          if (mt_touched) $0 = substr($0, 1, p - 1) mapped
+        } else if ($0 !~ /^[ \t]/) {
+          colon = index($0, ":")
+          # Accept both "URIs: <url>" and a bare "URIs:" header whose URL(s)
+          # follow on indented continuation lines (valid deb822).
+          uris_next = substr($0, colon + 1, 1)
+          in_uris = (colon > 1 && tolower(substr($0, 1, colon - 1)) == "uris" && (uris_next == "" || uris_next ~ /[ \t]/))
+          if (in_uris) {
+            mapped = mt_map_tokens(substr($0, colon + 1))
+            if (mt_touched) $0 = substr($0, 1, colon) " " mapped
           }
         }
         print

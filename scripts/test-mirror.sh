@@ -208,21 +208,43 @@ got=$(cat "$WORKDIR/a4.list")
 exp=$'deb https://cache.corp.example/archive.ubuntu.com/ubuntu noble main\ndeb https://gh.corp.example/dl.google.com/chrome/linux/chrome/deb/ stable main'
 assert_eq "apply: {originalHost} expands in default and per-host bases" "$exp" "$got"
 
-# A5: deb822 .sources files pass through completely untouched on this change
-#     (active support lands in a follow-up).
+# A5: deb822 .sources: multi-token URIs line, bare "URIs:" header with
+#     indented continuation lines; per-host beats default within one stanza;
+#     unrelated fields/comments/blank lines byte-preserved.
 cat > "$WORKDIR/a5.sources" <<'EOF'
 Types: deb
-URIs: http://archive.ubuntu.com/ubuntu
-Suites: noble noble-updates
+# archive + security in one field
+URIs: http://archive.ubuntu.com/ubuntu https://security.ubuntu.com/ubuntu
+Suites: noble noble-updates noble-security
 Components: main restricted
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs:
+    http://ports.ubuntu.com/ubuntu-ports/
+    https://example.org/third-party-repo
+Suites: jammy jammy-updates
 EOF
-cp "$WORKDIR/a5.sources" "$WORKDIR/a5.ref"
 (
   export BP_DEPENDENCY_MIRROR="https://umbrella.internal"
+  export BP_DEPENDENCY_MIRROR_PORTS_UBUNTU_COM="https://arm.internal/p"
   T="$WORKDIR/tbl5"; collect_dependency_mirrors "$T"; apply_dependency_mirrors "$T" "$WORKDIR/a5.sources"
 )
-assert_same_file "apply: deb822 .sources pass through untouched (support lands separately)" "$WORKDIR/a5.sources" "$WORKDIR/a5.ref"
+cat > "$WORKDIR/a5.exp" <<'EOF'
+Types: deb
+# archive + security in one field
+URIs: https://umbrella.internal/ubuntu https://umbrella.internal/ubuntu
+Suites: noble noble-updates noble-security
+Components: main restricted
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs:
+    https://arm.internal/p/ubuntu-ports/
+    https://umbrella.internal/third-party-repo
+Suites: jammy jammy-updates
+EOF
+assert_same_file "apply: deb822 multi-token + continued URIs fields with mixed precedence" "$WORKDIR/a5.sources" "$WORKDIR/a5.exp"
 
 # A6: edge shapes: bracketed-option spacing preserved, file:// target base,
 #     original path kept verbatim (including odd double slashes), and an
